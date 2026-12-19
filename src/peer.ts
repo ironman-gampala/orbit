@@ -1,4 +1,5 @@
 import type { VideoEncoding } from './bandwidth';
+import { parseSendStats, type SendStats } from './link-quality';
 import { decodeMessage, encodeMessage, type PeerMessage } from './messages';
 import type { SignalPayload } from './signaling';
 
@@ -109,6 +110,15 @@ export class PeerLink {
     void this.applyVideoEncoding();
   }
 
+  async readSendStats(): Promise<SendStats | null> {
+    if (this.closed) return null;
+    try {
+      return parseSendStats((await this.pc.getStats()).values() as Iterable<Record<string, unknown>>);
+    } catch {
+      return null;
+    }
+  }
+
   send(message: PeerMessage): boolean {
     if (this.channel?.readyState !== 'open') return false;
     this.channel.send(encodeMessage(message));
@@ -138,6 +148,8 @@ export class PeerLink {
     const params = sender.getParameters();
     const [encoding] = params.encodings ?? [];
     if (!encoding) return;
+    // Prefer dropping frames over smearing the picture when the link is tight.
+    params.degradationPreference = 'maintain-resolution';
     Object.assign(encoding, this.videoEncoding);
     try {
       await sender.setParameters(params);

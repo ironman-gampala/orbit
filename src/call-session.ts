@@ -1,5 +1,12 @@
 import { videoEncodingFor } from './bandwidth';
 import type { AppConfig } from './config';
+import {
+  applyNetworkLimit,
+  nextNetworkLevel,
+  sampleQuality,
+  type NetworkState,
+  type SendStats,
+} from './link-quality';
 import { fetchIceServers } from './ice';
 import { acquireCamera, acquireMicrophone, acquireScreen, canShareScreen, describeMediaError } from './media';
 import { MAX_CAPTION_LENGTH, MAX_CHAT_LENGTH, type MediaState, type PeerMessage } from './messages';
@@ -15,6 +22,8 @@ const MAX_CLOCK_SKEW_MS = 60_000;
 /** A pair that hasn't connected by now probably lost a signaling message. */
 const STALL_TIMEOUT_MS = 15_000;
 const MAX_RESETS = 3;
+/** How often each live link is checked for loss, delay and spare upload. */
+const LINK_SAMPLE_MS = 2_000;
 
 export type CallStatus =
   | { kind: 'joining' }
@@ -98,6 +107,8 @@ interface PeerState extends Participant {
   seenInRoster: boolean;
   resets: number;
   stallTimer: number;
+  network: NetworkState;
+  prevStats: SendStats | null;
 }
 
 export class CallSession {
@@ -126,6 +137,8 @@ export class CallSession {
   private screenTrack: MediaStreamTrack | null = null;
   private micOn: boolean;
   private busy = false;
+  private linkTimer = 0;
+  private samplingLinks = false;
 
   constructor(private readonly opts: CallSessionOptions) {
     this.handlers = opts.handlers;
@@ -166,6 +179,7 @@ export class CallSession {
       await this.signaling.join();
       this.joined = true;
       this.addEvent('You joined the call');
+      this.linkTimer = window.setInterval(() => void this.adaptToLinks(), LINK_SAMPLE_MS);
       this.updateStatus();
     } catch (err) {
       this.teardown();
@@ -322,6 +336,8 @@ export class CallSession {
       seenInRoster: false,
       resets: 0,
       stallTimer: this.watchForStall(peerId),
+      network: { level: 0, goodStreak: 0 },
+      prevStats: null,
     });
     this.peakParticipants = Math.max(this.peakParticipants, this.peers.size + 1);
     this.applyEncoding();
@@ -366,6 +382,8 @@ export class CallSession {
     peer.stream = null;
     peer.connection = peer.everConnected ? 'reconnecting' : 'connecting';
     peer.stallTimer = this.watchForStall(peerId);
+    peer.network = { level: 0, goodStreak: 0 };
+    peer.prevStats = null;
     this.applyEncoding();
     this.emitParticipants();
     this.updateStatus();
@@ -560,8 +578,34 @@ export class CallSession {
   }
 
   private applyEncoding(): void {
-    const encoding = videoEncodingFor(this.peers.size, !!this.screenTrack);
-    for (const peer of this.peers.values()) peer.link.setVideoEncoding(encoding);
+    const screen = !!this.screenTrack;
+    const base = videoEncodingFor(this.peers.size, screen);
+    for (const peer of this.peers.values()) {
+      peer.link.setVideoEncoding(applyNetworkLimit(base, peer.network.level, screen));
+    }
+  }
+
+  /** Each link keeps its own frame rate, so one weak connection does not slow everyone else. */
+  private async adaptToLinks(): Promise<void> {
+    if (this.samplingLinks || this.isFinished()) return;
+    this.samplingLinks = true;
+    try {
+      const screen = !!this.screenTrack;
+      const base = videoEncodingFor(this.peers.size, screen);
+      for (const peer of this.peers.values()) {
+        if (peer.connection !== 'connected') continue;
+        const stats = await peer.link.readSendStats();
+        if (!stats || this.peers.get(peer.id) !== peer) continue;
+        const quality = sampleQuality(peer.prevStats, stats, base.maxBitrate);
+        peer.prevStats = stats;
+        const next = nextNetworkLevel(peer.network, quality);
+        const changed = next.level !== peer.network.level;
+        peer.network = next;
+        if (changed) peer.link.setVideoEncoding(applyNetworkLimit(base, next.level, screen));
+      }
+    } finally {
+      this.samplingLinks = false;
+    }
   }
 
   private mediaChanged(): void {
@@ -607,6 +651,8 @@ export class CallSession {
 
   private teardown(): void {
     window.removeEventListener('pagehide', this.onPageHide);
+    window.clearInterval(this.linkTimer);
+    this.linkTimer = 0;
     this.captioner?.stop();
     this.captioner = null;
     for (const peer of this.peers.values()) {

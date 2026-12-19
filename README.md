@@ -28,7 +28,8 @@ relay steps in when a network blocks direct connections. Nothing is stored in a 
 - **Call controls:** mute, camera on/off (really releases the camera), screen share, chat, captions, hang up;
   `⌘/Ctrl+D` and `⌘/Ctrl+E` shortcuts.
 - **Resilience:** automatic ICE restart, TURN fallback (UDP/TCP/TLS 443), and a watchdog that rebuilds any
-  connection that hasn't come up within 15 seconds.
+  connection that hasn't come up within 15 seconds. If a link starts losing packets or slowing down, Orbit
+  lowers that person's frame rate and raises it again when the link recovers.
 - **Responsive:** works on phones and desktops.
 
 | Home | Live captions | Transcript |
