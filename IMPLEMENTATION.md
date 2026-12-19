@@ -256,6 +256,21 @@ Screen shares are never downscaled, so text stays sharp. With nine peers that is
 camera video, which a typical home or office connection can carry. Encodings are applied again once a link
 connects, because senders reject parameters before negotiation.
 
+Room size is only the starting budget. Every two seconds each connected link is sampled with `getStats()`:
+outbound packet count, packets lost, round-trip time, spare upload bitrate, and whether the browser is already
+limited by bandwidth or CPU. A poor sample steps that link down one level; three healthy samples in a row
+step it back up. Each level keeps the room resolution and lowers `maxFramerate` and `maxBitrate`. Camera
+video bottoms out at 10 fps, screen share at 5 fps. The sender also uses `degradationPreference:
+'maintain-resolution'`, so the browser drops frames before it smears the picture. One weak connection does
+not change the frame rate sent to everyone else.
+
+| Level | Camera frames | Bitrate |
+| --- | --- | --- |
+| 0, healthy | room budget | room budget |
+| 1 | 75% of the budget, at least 10 fps | 75% |
+| 2 | 50% of the budget, at least 10 fps | 55% |
+| 3 | 10 fps | 40% |
+
 ## 8. Data channel protocol
 
 JSON messages over one ordered `RTCDataChannel` per pair (`src/messages.ts`):
@@ -440,5 +455,5 @@ to 15/15 checks. Locally the same applies: plain `vite` has no `/api/ice-servers
 - **Captions depend on the browser.** Firefox has no speech recognition; Chrome sends audio to Google's service.
   An on-device model (Whisper in WebGPU) would remove both limits.
 - **Credential refresh.** TURN credentials last 6 hours; longer calls would need `setConfiguration()` with fresh credentials.
-- Possible features: in-call device switching, background blur, a call quality indicator from `getStats()`,
-  and transcript export as Markdown or subtitles.
+- Possible features: in-call device switching, background blur, a visible call quality indicator from the
+  same `getStats()` samples, and transcript export as Markdown or subtitles.
